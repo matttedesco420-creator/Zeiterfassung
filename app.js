@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v41";
+const APP_VERSION = "v43";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -2110,7 +2110,7 @@ function renderVacationOverview() {
     const daily = dailyHoursForMonth(year, i);
     const prefix = `${year}-${String(i + 1).padStart(2, "0")}`;
 
-    // Soll = zu arbeitende Tage (Mo–Fr ohne Feiertage) x Tagesstunden laut Vertrag
+    // Soll = zu arbeitende Tage (Mo–Fr ohne gesetzliche Feiertage) x Tagesstunden
     const weekdays = workdaysInMonth(year, i);
     const soll = Number((weekdays * daily).toFixed(2));
 
@@ -2118,13 +2118,16 @@ function renderVacationOverview() {
     const istMin = entries
       .filter((e) => e.date.startsWith(prefix))
       .reduce((s, e) => s + e.totalMinutes, 0);
-    const ist = Number((istMin / 60).toFixed(2));
 
     const vacSoll = monthlyVacationHours(year, i);
     const vacDays = [...taken].filter((d) => d.startsWith(prefix)).length;
     const vacIst = Number((vacDays * daily).toFixed(2));
     const sickCount = [...sickDays].filter((d) => d.startsWith(prefix)).length;
     const sickHours = Number((sickCount * daily).toFixed(2));
+
+    // Ist = erfasste Arbeitszeit zuzüglich der Urlaubs- und Krankenstandsstunden,
+    // damit das Ist dem vollen Soll des Monats gegenübersteht.
+    const ist = Number((istMin / 60 + vacIst + sickHours).toFixed(2));
 
     sumSoll += soll; sumIst += ist; sumVacSoll += vacSoll; sumVacIst += vacIst;
     sumSick += sickHours;
@@ -2174,8 +2177,8 @@ function renderVacationOverview() {
       </div>
     </div>
     <p class="hint" style="margin-top:8px;">
-      Soll = zu arbeitende Tage (Mo–Fr ohne gesetzliche Feiertage) × Tagesstunden laut Vertrag,
-      Ist = erfasste Arbeitszeit.
+      Soll = Tagesstunden laut Vertrag × Mo–Fr ohne gesetzliche Feiertage.
+      Ist = erfasste Arbeitszeit plus Urlaubs- und Krankenstandsstunden.
       <span class="legend-under">Grün</span> = unter dem Soll,
       <span class="legend-over">rot</span> = darüber.
     </p>`;
@@ -2513,13 +2516,14 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     let weekdayCount = 0;        // zu arbeitende Tage: Mo–Fr ohne Feiertage
     let monthVacationDays = 0;
     let monthSickDays = 0;
+    let absenceHoursCredited = 0;  // in Spalte G gutgeschriebene Urlaubs-/Krankstunden
     const holidayRows = [];      // 1-basierte Excel-Zeilen der Feiertage
     const weekendRows = [];      // 1-basierte Excel-Zeilen der Samstage und Sonntage
 
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
     aoa.push([]);
-    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden gearbeitet", "Geschäftsstellen-Kürzel", "Abwesenheit"]);
+    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden", "Geschäftsstellen-Kürzel", "Abwesenheit"]);
     aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", ""]);
     boldCells.push({ r: blockStart, c: 3 }); // "Arbeitsbericht {Monat} {Jahr}" title
 
@@ -2556,13 +2560,18 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
         const onSick = sickDays.has(iso);
         if (onVacation) monthVacationDays++;
         if (onSick) monthSickDays++;
+        // Urlaubs- und Krankenstandstage werden mit den Vertragsstunden
+        // gutgeschrieben, sofern an dem Tag nichts erfasst wurde.
+        const credited = (!entry && (onVacation || onSick))
+          ? Number(dailyHoursForDate(iso).toFixed(2)) : 0;
+        absenceHoursCredited += credited;
         aoa.push([
           wd, dateStr,
           entry ? entry.start || "" : "",
           entry ? entry.end || "" : "",
           entry ? entry.pauseStart || "" : "",
           entry ? entry.pauseEnd || "" : "",
-          entry ? Number((entry.totalMinutes / 60).toFixed(2)) : 0,
+          entry ? Number((entry.totalMinutes / 60).toFixed(2)) : credited,
           ccCodes,
           onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""),
         ]);
@@ -2575,9 +2584,13 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     /* Formelzellen brauchen zusätzlich einen berechneten Wert: ohne diesen zeigt Excel
        leere Zellen an, solange es nicht selbst neu rechnet. */
     const sollHours = Number(((weeklyHoursForMonth(year, monthIndex) / 5) * weekdayCount).toFixed(2));
+    /* Das IST summiert Spalte G und enthält damit auch die gutgeschriebenen
+       Urlaubs- und Krankenstandsstunden; der zwischengespeicherte Wert muss
+       dasselbe tun, sonst zeigt Excel bis zur Neuberechnung eine zu kleine Zahl. */
     const istHours = Number((entries
       .filter((e) => e.date.startsWith(isoPrefix))
-      .reduce((sum, e) => sum + e.totalMinutes, 0) / 60).toFixed(2));
+      .reduce((sum, e) => sum + e.totalMinutes, 0) / 60
+      + absenceHoursCredited).toFixed(2));
 
     formulaPatches.push({ r: blockStart, c: 1, v: sollHours,
       f: `'${overviewSheetName}'!${monthCol}3/5*${weekdayCount}`, z: "0.00" });
