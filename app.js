@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v43";
+const APP_VERSION = "v44";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -2143,9 +2143,9 @@ function renderVacationOverview() {
           <em>${contract ? escapeHtml(contract.name) : "kein Vertrag"}</em>
         </span>
         <span class="vac-num ${istClass}">${ist ? fmtHoursDecimal(ist * 60) : "–"}</span>
-        <span class="vac-num vac-sep">${soll ? fmtHoursDecimal(soll * 60) : "–"}</span>
+        <span class="vac-num vac-div vac-sep">${soll ? fmtHoursDecimal(soll * 60) : "–"}</span>
         <span class="vac-num ${vacIst > 0 ? "used" : ""}">${vacIst ? fmtHoursDecimal(vacIst * 60) : "–"}</span>
-        <span class="vac-num vac-sep">${vacSoll ? fmtHoursDecimal(vacSoll * 60) : "–"}</span>
+        <span class="vac-num vac-div vac-sep">${vacSoll ? fmtHoursDecimal(vacSoll * 60) : "–"}</span>
         <span class="vac-num ${sickHours > 0 ? "sick" : ""}">${sickHours ? fmtHoursDecimal(sickHours * 60) : "–"}</span>
       </div>`;
   }).join("");
@@ -2161,18 +2161,18 @@ function renderVacationOverview() {
       <div class="vac-row vac-head">
         <span class="vac-month">Monat</span>
         <span class="vac-num">ist</span>
-        <span class="vac-num vac-sep">soll</span>
+        <span class="vac-num vac-div vac-sep">soll</span>
         <span class="vac-num">ist</span>
-        <span class="vac-num vac-sep">soll</span>
+        <span class="vac-num vac-div vac-sep">soll</span>
         <span class="vac-num">ist</span>
       </div>
       ${rows}
       <div class="vac-row vac-total">
         <span class="vac-month">Σ ${year}</span>
         <span class="vac-num">${fmtHoursDecimal(sumIst * 60)}</span>
-        <span class="vac-num vac-sep">${fmtHoursDecimal(sumSoll * 60)}</span>
+        <span class="vac-num vac-div vac-sep">${fmtHoursDecimal(sumSoll * 60)}</span>
         <span class="vac-num">${fmtHoursDecimal(sumVacIst * 60)}</span>
-        <span class="vac-num vac-sep">${fmtHoursDecimal(sumVacSoll * 60)}</span>
+        <span class="vac-num vac-div vac-sep">${fmtHoursDecimal(sumVacSoll * 60)}</span>
         <span class="vac-num">${fmtHoursDecimal(sumSick * 60)}</span>
       </div>
     </div>
