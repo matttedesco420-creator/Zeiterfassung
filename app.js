@@ -234,7 +234,82 @@ function monthlyVacationHours(year, monthIndex) {
   return Number(((weeklyHoursForMonth(year, monthIndex) * 5) / 12).toFixed(2));
 }
 
-/* Returns every ISO date between start and end (inclusive), weekends excluded. */
+/* =========================================================
+   Österreichische gesetzliche Feiertage
+   ========================================================= */
+const pad2 = (n) => String(n).padStart(2, "0");
+const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+/* Ostersonntag nach dem anonymen gregorianischen Algorithmus (Meeus/Jones/Butcher).
+   Davon hängen Ostermontag, Christi Himmelfahrt, Pfingstmontag und Fronleichnam ab. */
+function easterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31); // 3 = März, 4 = April
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+const holidayCache = new Map();
+/* Map ISO-Datum -> Name, alle 13 bundesweiten gesetzlichen Feiertage Österreichs.
+   Karfreitag ist seit 2019 kein allgemeiner Feiertag mehr und fehlt daher bewusst. */
+function austrianHolidays(year) {
+  if (holidayCache.has(year)) return holidayCache.get(year);
+  const easter = easterSunday(year);
+  const shifted = (offset) => {
+    const d = new Date(easter.getFullYear(), easter.getMonth(), easter.getDate() + offset);
+    return isoOf(d);
+  };
+  const fix = (m, d) => `${year}-${pad2(m)}-${pad2(d)}`;
+  const map = new Map([
+    [fix(1, 1), "Neujahr"],
+    [fix(1, 6), "Heilige Drei Könige"],
+    [shifted(1), "Ostermontag"],
+    [fix(5, 1), "Staatsfeiertag"],
+    [shifted(39), "Christi Himmelfahrt"],
+    [shifted(50), "Pfingstmontag"],
+    [shifted(60), "Fronleichnam"],
+    [fix(8, 15), "Mariä Himmelfahrt"],
+    [fix(10, 26), "Nationalfeiertag"],
+    [fix(11, 1), "Allerheiligen"],
+    [fix(12, 8), "Mariä Empfängnis"],
+    [fix(12, 25), "Christtag"],
+    [fix(12, 26), "Stefanitag"],
+  ]);
+  holidayCache.set(year, map);
+  return map;
+}
+function holidayName(iso) {
+  return austrianHolidays(Number(iso.slice(0, 4))).get(iso) || null;
+}
+function isHoliday(iso) { return holidayName(iso) !== null; }
+
+/* Zu arbeitende Tage eines Monats: Mo–Fr ohne gesetzliche Feiertage. */
+function workdaysInMonth(year, monthIndex) {
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  let n = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dow = new Date(year, monthIndex, d).getDay();
+    if (dow === 0 || dow === 6) continue;
+    if (isHoliday(`${year}-${pad2(monthIndex + 1)}-${pad2(d)}`)) continue;
+    n++;
+  }
+  return n;
+}
+
+/* Returns every ISO date between start and end (inclusive);
+   Wochenenden und gesetzliche Feiertage werden übersprungen, da sie
+   weder Urlaub noch Krankenstand verbrauchen. */
 function vacationWeekdaysInRange(startISO, endISO) {
   const out = [];
   const [sy, sm, sd] = startISO.split("-").map(Number);
@@ -243,20 +318,27 @@ function vacationWeekdaysInRange(startISO, endISO) {
   const end = new Date(ey, em - 1, ed);
   while (cur <= end) {
     const dow = cur.getDay();
-    if (dow !== 0 && dow !== 6) {
-      out.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`);
-    }
+    const iso = isoOf(cur);
+    if (dow !== 0 && dow !== 6 && !isHoliday(iso)) out.push(iso);
     cur.setDate(cur.getDate() + 1);
   }
   return out;
 }
 
-/* Set of all ISO dates covered by any saved vacation range (weekdays only). */
-function vacationDateSet() {
+/* Urlaub und Krankenstand liegen in derselben Liste und werden über "kind"
+   unterschieden. Altbestände ohne Feld gelten als Urlaub. */
+function absenceKind(v) { return v && v.kind === "krank" ? "krank" : "urlaub"; }
+function absencesOfKind(kind) { return vacations.filter((v) => absenceKind(v) === kind); }
+
+function absenceDateSet(kind) {
   const set = new Set();
-  vacations.forEach((v) => vacationWeekdaysInRange(v.startDate, v.endDate).forEach((d) => set.add(d)));
+  absencesOfKind(kind).forEach((v) =>
+    vacationWeekdaysInRange(v.startDate, v.endDate).forEach((d) => set.add(d)));
   return set;
 }
+/* Set of all ISO dates covered by any saved vacation range (weekdays only). */
+function vacationDateSet() { return absenceDateSet("urlaub"); }
+function sickDateSet() { return absenceDateSet("krank"); }
 
 /* Austrian month labels used for the Übersicht header row and the Monatsblatt sheet names */
 const MONTHS_AT = [
@@ -348,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v38 (Stand v34)";
+const APP_VERSION = "v40";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -359,7 +441,6 @@ const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPAB
 let currentUser = null;
 let realtimeChannel = null;
 let appInitialized = false;
-let authMode = "login";
 let pendingRetries = [];
 
 function queueRetry(fn) { pendingRetries.push(fn); }
@@ -476,6 +557,7 @@ async function pushVacation(v) {
   if (!SB || !currentUser) return;
   const { error } = await SB.from("vacations").upsert({
     id: v.id, user_id: currentUser.id, start_date: v.startDate, end_date: v.endDate,
+    kind: absenceKind(v),
   });
   if (error) { reportSyncError("Urlaub", error); queueRetry(() => pushVacation(v)); }
 }
@@ -534,6 +616,7 @@ async function bulkReplaceRemote() {
   if (vacations.length) {
     check("Urlaub speichern", await SB.from("vacations").insert(vacations.map((v) => ({
       id: v.id, user_id: currentUser.id, start_date: v.startDate, end_date: v.endDate,
+      kind: absenceKind(v),
     }))));
   }
 }
@@ -639,7 +722,8 @@ async function fetchAllFromSupabase() {
     saveContracts);
   entries = adopt(enRes.data, entries, rowToEntry, saveEntries);
   vacations = adopt(vaRes.data, vacations,
-    (r) => ({ id: r.id, startDate: r.start_date, endDate: r.end_date }), saveVacations);
+    (r) => ({ id: r.id, startDate: r.start_date, endDate: r.end_date,
+              kind: r.kind === "krank" ? "krank" : "urlaub" }), saveVacations);
 
   if (needsUpload) {
     try { await bulkReplaceRemote(); }
@@ -844,16 +928,6 @@ function translateAuthError(msg) {
 }
 
 function wireAuthEvents() {
-  document.getElementById("btn-auth-toggle").addEventListener("click", () => {
-    authMode = authMode === "login" ? "signup" : "login";
-    document.getElementById("btn-auth-submit").textContent = authMode === "login" ? "Anmelden" : "Konto erstellen";
-    document.getElementById("btn-auth-toggle").textContent = authMode === "login" ? "Noch kein Konto? Registrieren" : "Schon ein Konto? Anmelden";
-    document.getElementById("auth-sub").textContent = authMode === "login"
-      ? "Melde dich an, um deine Zeiten auf allen Geräten zu synchronisieren."
-      : "Erstelle ein Konto, um deine Zeiten auf allen Geräten zu synchronisieren.";
-    hideAuthMessages();
-  });
-
   document.getElementById("form-auth").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     hideAuthMessages();
@@ -862,19 +936,10 @@ function wireAuthEvents() {
     const btn = document.getElementById("btn-auth-submit");
     btn.disabled = true;
     try {
-      if (authMode === "login") {
-        const { error } = await SB.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-      } else {
-        const { data, error } = await SB.auth.signUp({ email, password });
-        if (error) throw error;
-        if (data.user && !data.session) {
-          showAuthInfo("Konto erstellt! Bitte bestätige deine E-Mail-Adresse über den zugeschickten Link und melde dich danach an.");
-          authMode = "login";
-          document.getElementById("btn-auth-submit").textContent = "Anmelden";
-          document.getElementById("btn-auth-toggle").textContent = "Noch kein Konto? Registrieren";
-        }
-      }
+      // Registrierung ist in der App bewusst nicht moeglich: Konten werden
+      // ausschliesslich im Supabase-Dashboard durch den Ersteller angelegt.
+      const { error } = await SB.auth.signInWithPassword({ email, password });
+      if (error) throw error;
     } catch (err) {
       const raw = err && (err.message || err.error_description) ? (err.message || err.error_description) : String(err);
       showAuthError(translateAuthError(raw));
@@ -2038,19 +2103,15 @@ function renderVacationOverview() {
   }
   const year = Number(sel.value);
   const taken = vacationDateSet();
+  const sickDays = sickDateSet();
 
-  let sumSoll = 0, sumIst = 0, sumVacSoll = 0, sumVacIst = 0;
+  let sumSoll = 0, sumIst = 0, sumVacSoll = 0, sumVacIst = 0, sumSick = 0;
   const rows = MONTHS_AT.map((m, i) => {
     const daily = dailyHoursForMonth(year, i);
     const prefix = `${year}-${String(i + 1).padStart(2, "0")}`;
 
-    // Soll = Werktage des Monats x Tagesstunden laut Vertrag
-    const daysInMonth = new Date(year, i + 1, 0).getDate();
-    let weekdays = 0;
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dow = new Date(year, i, d).getDay();
-      if (dow !== 0 && dow !== 6) weekdays++;
-    }
+    // Soll = zu arbeitende Tage (Mo–Fr ohne Feiertage) x Tagesstunden laut Vertrag
+    const weekdays = workdaysInMonth(year, i);
     const soll = Number((weekdays * daily).toFixed(2));
 
     // Ist = tatsächlich erfasste Arbeitszeit dieses Monats
@@ -2062,8 +2123,11 @@ function renderVacationOverview() {
     const vacSoll = monthlyVacationHours(year, i);
     const vacDays = [...taken].filter((d) => d.startsWith(prefix)).length;
     const vacIst = Number((vacDays * daily).toFixed(2));
+    const sickCount = [...sickDays].filter((d) => d.startsWith(prefix)).length;
+    const sickHours = Number((sickCount * daily).toFixed(2));
 
     sumSoll += soll; sumIst += ist; sumVacSoll += vacSoll; sumVacIst += vacIst;
+    sumSick += sickHours;
 
     const contract = contracts.find((c) => (c.months || []).includes(prefix));
     const diff = ist - soll;
@@ -2078,7 +2142,8 @@ function renderVacationOverview() {
         <span class="vac-num ${istClass}">${ist ? fmtHoursDecimal(ist * 60) : "–"}</span>
         <span class="vac-num vac-sep">${soll ? fmtHoursDecimal(soll * 60) : "–"}</span>
         <span class="vac-num ${vacIst > 0 ? "used" : ""}">${vacIst ? fmtHoursDecimal(vacIst * 60) : "–"}</span>
-        <span class="vac-num">${vacSoll ? fmtHoursDecimal(vacSoll * 60) : "–"}</span>
+        <span class="vac-num vac-sep">${vacSoll ? fmtHoursDecimal(vacSoll * 60) : "–"}</span>
+        <span class="vac-num ${sickHours > 0 ? "sick" : ""}">${sickHours ? fmtHoursDecimal(sickHours * 60) : "–"}</span>
       </div>`;
   }).join("");
 
@@ -2088,13 +2153,15 @@ function renderVacationOverview() {
         <span class="vac-month"></span>
         <span class="vac-group-label">Arbeits h</span>
         <span class="vac-group-label">Urlaub h</span>
+        <span class="vac-group-label single">Krank h</span>
       </div>
       <div class="vac-row vac-head">
         <span class="vac-month">Monat</span>
         <span class="vac-num">ist</span>
         <span class="vac-num vac-sep">soll</span>
         <span class="vac-num">ist</span>
-        <span class="vac-num">soll</span>
+        <span class="vac-num vac-sep">soll</span>
+        <span class="vac-num">ist</span>
       </div>
       ${rows}
       <div class="vac-row vac-total">
@@ -2102,13 +2169,53 @@ function renderVacationOverview() {
         <span class="vac-num">${fmtHoursDecimal(sumIst * 60)}</span>
         <span class="vac-num vac-sep">${fmtHoursDecimal(sumSoll * 60)}</span>
         <span class="vac-num">${fmtHoursDecimal(sumVacIst * 60)}</span>
-        <span class="vac-num">${fmtHoursDecimal(sumVacSoll * 60)}</span>
+        <span class="vac-num vac-sep">${fmtHoursDecimal(sumVacSoll * 60)}</span>
+        <span class="vac-num">${fmtHoursDecimal(sumSick * 60)}</span>
       </div>
     </div>
     <p class="hint" style="margin-top:8px;">
-      Soll = Werktage × Tagesstunden laut Vertrag, Ist = erfasste Arbeitszeit.
+      Soll = zu arbeitende Tage (Mo–Fr ohne gesetzliche Feiertage) × Tagesstunden laut Vertrag,
+      Ist = erfasste Arbeitszeit.
       <span class="legend-under">Grün</span> = unter dem Soll,
       <span class="legend-over">rot</span> = darüber.
+    </p>`;
+}
+
+/* Liste der gesetzlichen Feiertage eines Jahres, inkl. Hinweis auf
+   Feiertage, die ohnehin aufs Wochenende fallen. */
+function renderHolidays() {
+  const sel = document.getElementById("holiday-year");
+  const container = document.getElementById("holiday-list");
+  if (!sel || !container) return;
+  const years = contractYears();
+  if (sel.options.length === 0 || sel.dataset.years !== years.join(",")) {
+    const prev = sel.value || String(new Date().getFullYear());
+    sel.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join("");
+    sel.value = years.includes(Number(prev)) ? prev : String(new Date().getFullYear());
+    sel.dataset.years = years.join(",");
+  }
+  const year = Number(sel.value);
+  const list = [...austrianHolidays(year).entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+
+  let workdayHits = 0;
+  const rows = list.map(([iso, name]) => {
+    const dow = new Date(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))).getDay();
+    const weekend = dow === 0 || dow === 6;
+    if (!weekend) workdayHits++;
+    return `
+      <div class="cc-row">
+        <span class="cc-swatch" style="background:${weekend ? "var(--border)" : "var(--rust)"};"></span>
+        <div class="cc-info">
+          <div class="cc-code">${escapeHtml(name)}</div>
+          <div class="cc-name">${WEEKDAY_ABBR_AT[dow]}, ${fmtDatePlain(iso)}${weekend ? " · fällt aufs Wochenende" : ""}</div>
+        </div>
+      </div>`;
+  }).join("");
+
+  container.innerHTML = `${rows}
+    <p class="hint" style="margin-top:8px;">
+      ${workdayHits} von ${list.length} Feiertagen fallen ${year} auf einen Werktag und
+      verringern das Soll entsprechend.
     </p>`;
 }
 
@@ -2116,20 +2223,27 @@ function renderVacationOverview() {
    VACATION view
    ========================================================= */
 function renderVacations() {
-  const container = document.getElementById("vacation-list");
-  const list = vacations;
+  renderAbsences("urlaub");
+  renderAbsences("krank");
+}
+
+function renderAbsences(kind) {
+  const isSick = kind === "krank";
+  const container = document.getElementById(isSick ? "sick-list" : "vacation-list");
+  if (!container) return;
+  const list = absencesOfKind(kind);
   if (list.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
-        <div class="icon">🌴</div>
-        <p>Noch kein Urlaub eingetragen.</p>
+        <div class="icon">${isSick ? "🩺" : "🌴"}</div>
+        <p>${isSick ? "Noch keine Krankmeldung eingetragen." : "Noch kein Urlaub eingetragen."}</p>
       </div>`;
     return;
   }
 
   // Genommene Stunden je Monat über ALLE Urlaube – Basis für den Restanspruch.
   const takenByMonth = {};
-  vacations.forEach((v) => {
+  absencesOfKind("urlaub").forEach((v) => {
     vacationWeekdaysInRange(v.startDate, v.endDate).forEach((d) => {
       const key = d.slice(0, 7);
       takenByMonth[key] = (takenByMonth[key] || 0) + dailyHoursForDate(d);
@@ -2143,7 +2257,8 @@ function renderVacations() {
     const sameDay = v.startDate === v.endDate;
 
     // Ein Zeitraum kann über Monatsgrenzen gehen – Restanspruch je betroffenem Monat.
-    const monthsTouched = [...new Set(days.map((d) => d.slice(0, 7)))];
+    // Für den Krankenstand gibt es keinen Monatsanspruch, daher dort keine Zeilen.
+    const monthsTouched = isSick ? [] : [...new Set(days.map((d) => d.slice(0, 7)))];
     const remainingLines = monthsTouched.map((key) => {
       const y = Number(key.slice(0, 4)), mi = Number(key.slice(5, 7)) - 1;
       const entitlement = monthlyVacationHours(y, mi);
@@ -2159,7 +2274,7 @@ function renderVacations() {
 
     return `
       <div class="cc-row" style="align-items:flex-start;">
-        <span class="cc-swatch" style="background:var(--teal); margin-top:4px;"></span>
+        <span class="cc-swatch" style="background:${isSick ? "var(--rust)" : "var(--teal)"}; margin-top:4px;"></span>
         <div class="cc-info">
           <div class="cc-code">${sameDay ? fmtDatePlain(v.startDate) : `${fmtDatePlain(v.startDate)} – ${fmtDatePlain(v.endDate)}`}</div>
           <div class="cc-name">${days.length} Werktag${days.length === 1 ? "" : "e"} · ${fmtHoursDecimal(hours * 60)} h</div>
@@ -2172,23 +2287,27 @@ function renderVacations() {
   container.querySelectorAll(".cc-del").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.vacationId;
-      if (!confirm("Diesen Urlaubszeitraum löschen?")) return;
+      if (!confirm(isSick ? "Diese Krankmeldung löschen?" : "Diesen Urlaubszeitraum löschen?")) return;
       vacations = vacations.filter((v) => v.id !== id);
       saveVacations(vacations);
       saveLabs(labs);
       saveContracts(contracts);
       renderVacations();
       renderVacationOverview();
-      toast("Urlaub gelöscht.");
+      toast(isSick ? "Krankmeldung gelöscht." : "Urlaub gelöscht.");
       deleteVacationRemote(id);
     });
   });
 }
 
-function updateVacationHint() {
-  const start = document.getElementById("vac-start").value;
-  const end = document.getElementById("vac-end").value;
-  const hint = document.getElementById("vac-hint");
+function updateVacationHint(kind) {
+  const isSick = kind === "krank";
+  const p = isSick ? "sick" : "vac";
+  const label = isSick ? "Krankenstand" : "Urlaub";
+  const start = document.getElementById(`${p}-start`).value;
+  const end = document.getElementById(`${p}-end`).value;
+  const hint = document.getElementById(`${p}-hint`);
+  if (!hint) return;
   if (!start || !end) { hint.textContent = "Wähle Start- und Enddatum."; hint.className = "hint"; return; }
   if (end < start) {
     hint.textContent = "Das Enddatum liegt vor dem Startdatum.";
@@ -2197,22 +2316,42 @@ function updateVacationHint() {
   }
   const dayList = vacationWeekdaysInRange(start, end);
   if (dayList.length === 0) {
-    hint.textContent = "Dieser Zeitraum enthält nur Wochenendtage – es werden keine Urlaubstage gezählt.";
+    hint.textContent = `Dieser Zeitraum enthält nur Wochenenden und Feiertage – es werden keine ${label}stunden gezählt.`;
     hint.className = "hint warn";
     return;
   }
   const hours = dayList.reduce((sum, d) => sum + dailyHoursForDate(d), 0);
+  const holidaysSkipped = countHolidaysInRange(start, end);
+  const extra = holidaysSkipped
+    ? ` (${holidaysSkipped} Feiertag${holidaysSkipped === 1 ? "" : "e"} nicht gezählt)`
+    : "";
   if (hours === 0) {
     hint.textContent = `${dayList.length} Werktag${dayList.length === 1 ? "" : "e"} – für diesen Zeitraum ist noch kein Vertrag hinterlegt.`;
     hint.className = "hint warn";
     return;
   }
-  hint.textContent = `${dayList.length} Werktag${dayList.length === 1 ? "" : "e"} · ${fmtHoursDecimal(hours * 60)} h Urlaub`;
+  hint.textContent =
+    `${dayList.length} Werktag${dayList.length === 1 ? "" : "e"} · ${fmtHoursDecimal(hours * 60)} h ${label}${extra}`;
   hint.className = "hint ok";
 }
 
-function addVacation(startDate, endDate) {
-  const v = { id: uid(), startDate, endDate };
+/* Gesetzliche Feiertage, die auf einen Wochentag im Zeitraum fallen. */
+function countHolidaysInRange(startISO, endISO) {
+  const [sy, sm, sd] = startISO.split("-").map(Number);
+  const [ey, em, ed] = endISO.split("-").map(Number);
+  const cur = new Date(sy, sm - 1, sd);
+  const end = new Date(ey, em - 1, ed);
+  let n = 0;
+  while (cur <= end) {
+    const dow = cur.getDay();
+    if (dow !== 0 && dow !== 6 && isHoliday(isoOf(cur))) n++;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return n;
+}
+
+function addVacation(startDate, endDate, kind) {
+  const v = { id: uid(), startDate, endDate, kind: kind === "krank" ? "krank" : "urlaub" };
   vacations.push(v);
   saveVacations(vacations);
   renderVacations();
@@ -2288,6 +2427,8 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   const vacationSollPerMonth = MONTHS_AT.map((_, i) => monthlyVacationHours(year, i));
   const vacationIstPerMonth = monthTotals.map((m, i) =>
     Number(((m.vacationDays || 0) * (weeklyPerMonth[i] / 5)).toFixed(2)));
+  const sickIstPerMonth = monthTotals.map((m, i) =>
+    Number(((m.sickDays || 0) * (weeklyPerMonth[i] / 5)).toFixed(2)));
   // (weeklyPerMonth stammt aus den Verträgen; ohne Vertrag ist der Monat 0.)
 
   const aoa = [];
@@ -2302,6 +2443,9 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   aoa.push(["Soll", ...vacationSollPerMonth, "", 0]);
   aoa.push(["Ist", ...vacationIstPerMonth, "", 0]);
   aoa.push(["Differenz", ...Array(12).fill(""), "", 0]);
+  aoa.push([]);
+  aoa.push(["", ...MONTHS_AT.map((m) => m.short), "", "\u03a3 Krankenstand /a"]);
+  aoa.push(["Ist", ...sickIstPerMonth, "", 0]);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   const O = 14; // column O (A=0 … M=12, N=13 spacer, O=14)
@@ -2336,6 +2480,7 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   cell(4, O, Number(sumIst.toFixed(2)), "SUM(B5:M5)");
   cell(5, O, Number((sumIst - sumSoll).toFixed(2)), "O5-O4");
 
+  cell(13, O, Number(sickIstPerMonth.reduce((a, b) => a + b, 0).toFixed(2)), "SUM(B14:M14)");
   cell(8, O, Number(sumVacSoll.toFixed(2)), "SUM(B9:M9)");
   cell(9, O, Number(sumVacIst.toFixed(2)), "SUM(B10:M10)");
   cell(10, O, Number((sumVacIst - sumVacSoll).toFixed(2)), "O10-O9");
@@ -2357,6 +2502,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
   const blockPositions = [];   // 1-basierte Zeilen für die Formatierung
   const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(" ");
   const vacationDays = vacationDateSet();
+  const sickDays = sickDateSet();
   let cursor = 0; // 0-indexed row cursor
 
   MONTHS_AT.forEach((meta, monthIndex) => {
@@ -2364,13 +2510,15 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     const monthCol = XLSX.utils.encode_col(monthIndex + 1);
     const isoPrefix = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
     const blockStart = cursor;
-    let weekdayCount = 0;
+    let weekdayCount = 0;        // zu arbeitende Tage: Mo–Fr ohne Feiertage
     let monthVacationDays = 0;
+    let monthSickDays = 0;
+    const holidayRows = [];      // 1-basierte Excel-Zeilen der Feiertage
 
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
     aoa.push([]);
-    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden gearbeitet", "Geschäftsstellen-Kürzel", "Urlaub"]);
+    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden gearbeitet", "Geschäftsstellen-Kürzel", "Abwesenheit"]);
     aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", ""]);
     boldCells.push({ r: blockStart, c: 3 }); // "Arbeitsbericht {Monat} {Jahr}" title
 
@@ -2383,10 +2531,15 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       const wd = WEEKDAY_ABBR_AT[dow];
       const dateStr = `${String(d).padStart(2, "0")}.${String(monthIndex + 1).padStart(2, "0")}.${year}`;
       const entry = entries.find((e) => e.date === iso);
-      if (!isWeekend) weekdayCount++;
+      const feiertag = holidayName(iso);
+      // Feiertage zählen nicht zu den zu arbeitenden Tagen.
+      if (!isWeekend && !feiertag) weekdayCount++;
 
       if (isWeekend) {
         aoa.push([wd, dateStr, "", "", "", "", "", "", ""]);
+      } else if (feiertag) {
+        holidayRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
+        aoa.push([wd, dateStr, "", "", "", "", "", "", feiertag]);
       } else {
         const ccCodes = entry
           ? (entry.allocations || [])
@@ -2396,7 +2549,9 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
               .join(", ")
           : "";
         const onVacation = vacationDays.has(iso);
+        const onSick = sickDays.has(iso);
         if (onVacation) monthVacationDays++;
+        if (onSick) monthSickDays++;
         aoa.push([
           wd, dateStr,
           entry ? entry.start || "" : "",
@@ -2405,7 +2560,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
           entry ? entry.pauseEnd || "" : "",
           entry ? Number((entry.totalMinutes / 60).toFixed(2)) : 0,
           ccCodes,
-          onVacation ? "Urlaub" : "",
+          onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""),
         ]);
       }
     }
@@ -2437,11 +2592,12 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       { s: { r: blockStart + 3, c: 8 }, e: { r: blockStart + 4, c: 8 } },
     );
 
-    blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1 });
+    blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1, holidayRows });
     monthTotals.push({
       sollAddr: XLSX.utils.encode_cell({ r: blockStart, c: 1 }),
       istAddr: XLSX.utils.encode_cell({ r: blockStart + 1, c: 1 }),
       vacationDays: monthVacationDays,
+      sickDays: monthSickDays,
       sollHours,
       istHours,
     });
@@ -2486,6 +2642,8 @@ const TPL = {
   orangeLight:"FFFCD5B5",  // Projektspalten Gesamt
   green:      "FFC3D69B",  // Differenz-Summen
   steel:      "FF95B3D7",  // Kostenstellenspalten Gesamt
+  redLight:   "FFFFC7CE",  // Hintergrund gesetzlicher Feiertage
+  redFont:    "FF9C0006",  // Schriftfarbe gesetzlicher Feiertage
 };
 const THIN = { style: "thin" };
 const DOUBLE = { style: "double" };
@@ -2530,8 +2688,8 @@ function styleUebersicht(sheet) {
   fill(sheet.getCell("A1"), TPL.blueLight);
   borders(sheet.getCell("A1"), { right: THIN });
 
-  // Monatsleisten (Zeile 2 = Arbeitszeit, Zeile 8 = Urlaub)
-  [2, 8].forEach((row) => {
+  // Monatsleisten (Zeile 2 = Arbeitszeit, 8 = Urlaub, 13 = Krankenstand)
+  [2, 8, 13].forEach((row) => {
     for (let c = 1; c <= 13; c++) {
       const cell = sheet.getCell(row, c);
       fill(cell, TPL.orange);
@@ -2547,13 +2705,13 @@ function styleUebersicht(sheet) {
     });
   });
 
-  for (let r = 1; r <= 11; r++) {
+  for (let r = 1; r <= 14; r++) {
     borders(sheet.getCell(r, 1), { right: THIN });          // Trennlinie nach Spalte A
     if (r >= 3) borders(sheet.getCell(r, 15), { left: THIN }); // Trennlinie vor Summenspalte
     for (let c = 1; c <= lastCol; c++) sheet.getCell(r, c).alignment = { horizontal: "center" };
   }
   sheet.getCell(3, 1).alignment = { horizontal: "left" };
-  ["A3", "A4", "A5", "A6", "A9", "A10", "A11"].forEach((a) => {
+  ["A3", "A4", "A5", "A6", "A9", "A10", "A11", "A14"].forEach((a) => {
     sheet.getCell(a).alignment = { horizontal: "left" };
     sheet.getCell(a).font = { bold: true, size: 12 };
   });
@@ -2562,7 +2720,8 @@ function styleUebersicht(sheet) {
 }
 
 function styleMonatsblaetter(sheet, blockStarts) {
-  blockStarts.forEach(({ start, dataStart, dataEnd }) => {
+  blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows }) => {
+    const holidays = new Set(holidayRows || []);
     // SOLL/IST-Kopf
     for (let r = start; r <= start + 1; r++) {
       for (let c = 1; c <= 9; c++) {
@@ -2592,12 +2751,17 @@ function styleMonatsblaetter(sheet, blockStarts) {
         });
       }
     }
-    // Datenzeilen
+    // Datenzeilen – gesetzliche Feiertage werden durchgehend rot hervorgehoben
     for (let r = dataStart; r <= dataEnd; r++) {
+      const isHolidayRow = holidays.has(r);
       for (let c = 1; c <= 9; c++) {
         const cell = sheet.getCell(r, c);
         borders(cell, { left: THIN, right: THIN, bottom: THIN });
         if (c !== 8) cell.alignment = { horizontal: "center" };
+        if (isHolidayRow) {
+          fill(cell, TPL.redLight);
+          cell.font = { color: { argb: TPL.redFont }, bold: c === 9 };
+        }
       }
     }
   });
@@ -3103,7 +3267,7 @@ function switchView(id) {
   if (id === "view-entries") renderEntries();
   if (id === "view-costcenters") renderCostCenters();
   if (id === "view-projects") { renderProjects(); renderLabs(); }
-  if (id === "view-vacation") { renderContracts(); renderVacationOverview(); renderVacations(); }
+  if (id === "view-vacation") { renderContracts(); renderVacationOverview(); renderVacations(); renderHolidays(); }
   if (id === "view-export") renderExportStats();
 }
 
@@ -3197,21 +3361,28 @@ function wireEvents() {
     toast("Labor hinzugefügt.");
   });
 
-  ["vac-start", "vac-end"].forEach((id) =>
-    document.getElementById(id).addEventListener("input", updateVacationHint));
-  document.getElementById("form-vacation").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const start = document.getElementById("vac-start").value;
-    const end = document.getElementById("vac-end").value;
-    if (!start || !end) return;
-    if (end < start) { toast("Das Enddatum liegt vor dem Startdatum."); return; }
-    if (vacationWeekdaysInRange(start, end).length === 0) {
-      toast("Dieser Zeitraum enthält keine Werktage."); return;
-    }
-    addVacation(start, end);
-    document.getElementById("form-vacation").reset();
-    updateVacationHint();
-    toast("Urlaub gespeichert.");
+  /* Urlaub und Krankmeldung teilen sich dieselbe Logik und unterscheiden sich
+     nur über "kind" sowie die Präfixe der Formularfelder. */
+  [
+    { kind: "urlaub", p: "vac", form: "form-vacation", done: "Urlaub gespeichert." },
+    { kind: "krank", p: "sick", form: "form-sick", done: "Krankmeldung gespeichert." },
+  ].forEach(({ kind, p, form, done }) => {
+    [`${p}-start`, `${p}-end`].forEach((id) =>
+      document.getElementById(id).addEventListener("input", () => updateVacationHint(kind)));
+    document.getElementById(form).addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const start = document.getElementById(`${p}-start`).value;
+      const end = document.getElementById(`${p}-end`).value;
+      if (!start || !end) return;
+      if (end < start) { toast("Das Enddatum liegt vor dem Startdatum."); return; }
+      if (vacationWeekdaysInRange(start, end).length === 0) {
+        toast("Dieser Zeitraum enthält keine Werktage."); return;
+      }
+      addVacation(start, end, kind);
+      document.getElementById(form).reset();
+      updateVacationHint(kind);
+      toast(done);
+    });
   });
 
   document.getElementById("btn-export").addEventListener("click", exportExcel);
@@ -3234,6 +3405,7 @@ function wireEvents() {
 
   // --- Verträge ---
   document.getElementById("vac-overview-year").addEventListener("change", renderVacationOverview);
+  document.getElementById("holiday-year").addEventListener("change", renderHolidays);
   document.getElementById("contract-year").addEventListener("change", () => {
     contractMonthSelection.clear();
     renderContractMonthGrid();
