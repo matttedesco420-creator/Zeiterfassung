@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v40";
+const APP_VERSION = "v41";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -2514,6 +2514,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     let monthVacationDays = 0;
     let monthSickDays = 0;
     const holidayRows = [];      // 1-basierte Excel-Zeilen der Feiertage
+    const weekendRows = [];      // 1-basierte Excel-Zeilen der Samstage und Sonntage
 
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
@@ -2536,7 +2537,10 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       if (!isWeekend && !feiertag) weekdayCount++;
 
       if (isWeekend) {
-        aoa.push([wd, dateStr, "", "", "", "", "", "", ""]);
+        // Ein Feiertag am Wochenende bleibt grau (er ist ohnehin kein Arbeitstag),
+        // wird aber namentlich ausgewiesen.
+        weekendRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
+        aoa.push([wd, dateStr, "", "", "", "", "", "", feiertag || ""]);
       } else if (feiertag) {
         holidayRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
         aoa.push([wd, dateStr, "", "", "", "", "", "", feiertag]);
@@ -2592,7 +2596,8 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       { s: { r: blockStart + 3, c: 8 }, e: { r: blockStart + 4, c: 8 } },
     );
 
-    blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1, holidayRows });
+    blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1,
+      holidayRows, weekendRows });
     monthTotals.push({
       sollAddr: XLSX.utils.encode_cell({ r: blockStart, c: 1 }),
       istAddr: XLSX.utils.encode_cell({ r: blockStart + 1, c: 1 }),
@@ -2642,6 +2647,8 @@ const TPL = {
   orangeLight:"FFFCD5B5",  // Projektspalten Gesamt
   green:      "FFC3D69B",  // Differenz-Summen
   steel:      "FF95B3D7",  // Kostenstellenspalten Gesamt
+  greyLight:  "FFEDEDED",  // Hintergrund Samstag/Sonntag
+  greyFont:   "FF808080",  // Schriftfarbe Samstag/Sonntag
   redLight:   "FFFFC7CE",  // Hintergrund gesetzlicher Feiertage
   redFont:    "FF9C0006",  // Schriftfarbe gesetzlicher Feiertage
 };
@@ -2720,8 +2727,9 @@ function styleUebersicht(sheet) {
 }
 
 function styleMonatsblaetter(sheet, blockStarts) {
-  blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows }) => {
+  blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows, weekendRows }) => {
     const holidays = new Set(holidayRows || []);
+    const weekends = new Set(weekendRows || []);
     // SOLL/IST-Kopf
     for (let r = start; r <= start + 1; r++) {
       for (let c = 1; c <= 9; c++) {
@@ -2751,9 +2759,10 @@ function styleMonatsblaetter(sheet, blockStarts) {
         });
       }
     }
-    // Datenzeilen – gesetzliche Feiertage werden durchgehend rot hervorgehoben
+    // Datenzeilen – gesetzliche Feiertage rot, Samstage und Sonntage grau
     for (let r = dataStart; r <= dataEnd; r++) {
       const isHolidayRow = holidays.has(r);
+      const isWeekendRow = weekends.has(r);
       for (let c = 1; c <= 9; c++) {
         const cell = sheet.getCell(r, c);
         borders(cell, { left: THIN, right: THIN, bottom: THIN });
@@ -2761,6 +2770,9 @@ function styleMonatsblaetter(sheet, blockStarts) {
         if (isHolidayRow) {
           fill(cell, TPL.redLight);
           cell.font = { color: { argb: TPL.redFont }, bold: c === 9 };
+        } else if (isWeekendRow) {
+          fill(cell, TPL.greyLight);
+          cell.font = { color: { argb: TPL.greyFont } };
         }
       }
     }
