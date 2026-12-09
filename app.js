@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v44";
+const APP_VERSION = "v45";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -1285,10 +1285,12 @@ function entryCardHTML(e) {
 
 /* Tätigkeiten werden jetzt je Projekt erfasst; für Listen/Übersichten fassen wir sie zusammen. */
 function entryActivitySummary(e) {
-  return (e.projectAllocations || [])
+  const perProject = (e.projectAllocations || [])
     .map((a) => (a.activity || "").trim())
     .filter(Boolean)
     .join("; ");
+  // Ältere Einträge hatten nur ein einzelnes Tätigkeitsfeld am Eintrag selbst.
+  return perProject || (e.activity || "").trim();
 }
 
 /* =========================================================
@@ -2523,8 +2525,9 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
     aoa.push([]);
-    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden", "Geschäftsstellen-Kürzel", "Abwesenheit"]);
-    aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", ""]);
+    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden",
+      "Geschäftsstellen-Kürzel", "Tätigkeit", "Abwesenheit"]);
+    aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", "", ""]);
     boldCells.push({ r: blockStart, c: 3 }); // "Arbeitsbericht {Monat} {Jahr}" title
 
     const dataStart = blockStart + 5;
@@ -2544,10 +2547,10 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
         // Ein Feiertag am Wochenende bleibt grau (er ist ohnehin kein Arbeitstag),
         // wird aber namentlich ausgewiesen.
         weekendRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
-        aoa.push([wd, dateStr, "", "", "", "", "", "", feiertag || ""]);
+        aoa.push([wd, dateStr, "", "", "", "", "", "", "", feiertag || ""]);
       } else if (feiertag) {
         holidayRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
-        aoa.push([wd, dateStr, "", "", "", "", "", "", feiertag]);
+        aoa.push([wd, dateStr, "", "", "", "", "", "", "", feiertag]);
       } else {
         const ccCodes = entry
           ? (entry.allocations || [])
@@ -2573,6 +2576,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
           entry ? entry.pauseEnd || "" : "",
           entry ? Number((entry.totalMinutes / 60).toFixed(2)) : credited,
           ccCodes,
+          entry ? entryActivitySummary(entry) : "",
           onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""),
         ]);
       }
@@ -2607,6 +2611,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       { s: { r: blockStart + 3, c: 6 }, e: { r: blockStart + 4, c: 6 } },
       { s: { r: blockStart + 3, c: 7 }, e: { r: blockStart + 4, c: 7 } },
       { s: { r: blockStart + 3, c: 8 }, e: { r: blockStart + 4, c: 8 } },
+      { s: { r: blockStart + 3, c: 9 }, e: { r: blockStart + 4, c: 9 } },
     );
 
     blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1,
@@ -2635,7 +2640,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
   ws["!merges"] = merges;
   ws["!cols"] = [
     { wch: 6 }, { wch: 12 }, { wch: 9 }, { wch: 9 }, { wch: 8 }, { wch: 8 },
-    { wch: 13 }, { wch: 16 }, { wch: 9 },
+    { wch: 13 }, { wch: 16 }, { wch: 34 }, { wch: 14 },
   ];
   return { ws, monthTotals, blockPositions };
 }
@@ -2740,12 +2745,13 @@ function styleUebersicht(sheet) {
 }
 
 function styleMonatsblaetter(sheet, blockStarts) {
+  const LAST = 10;   // Spalte J: Abwesenheit
   blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows, weekendRows }) => {
     const holidays = new Set(holidayRows || []);
     const weekends = new Set(weekendRows || []);
     // SOLL/IST-Kopf
     for (let r = start; r <= start + 1; r++) {
-      for (let c = 1; c <= 9; c++) {
+      for (let c = 1; c <= LAST; c++) {
         const cell = sheet.getCell(r, c);
         fill(cell, TPL.blue);
         cell.alignment = { horizontal: "center" };
@@ -2753,7 +2759,7 @@ function styleMonatsblaetter(sheet, blockStarts) {
           top: r === start ? THIN : undefined,
           bottom: r === start + 1 ? THIN : undefined,
           left: c === 1 ? THIN : undefined,
-          right: c === 9 ? THIN : undefined,
+          right: c === LAST ? THIN : undefined,
         });
       }
       sheet.getCell(r, 1).font = { bold: true, size: 12 };
@@ -2761,7 +2767,7 @@ function styleMonatsblaetter(sheet, blockStarts) {
     }
     // Tabellenkopf (zwei Zeilen) mit doppelter Unterlinie
     for (let r = start + 3; r <= start + 4; r++) {
-      for (let c = 1; c <= 9; c++) {
+      for (let c = 1; c <= LAST; c++) {
         const cell = sheet.getCell(r, c);
         cell.font = { bold: true, size: 12 };
         cell.alignment = { horizontal: "center" };
@@ -2776,13 +2782,15 @@ function styleMonatsblaetter(sheet, blockStarts) {
     for (let r = dataStart; r <= dataEnd; r++) {
       const isHolidayRow = holidays.has(r);
       const isWeekendRow = weekends.has(r);
-      for (let c = 1; c <= 9; c++) {
+      for (let c = 1; c <= LAST; c++) {
         const cell = sheet.getCell(r, c);
         borders(cell, { left: THIN, right: THIN, bottom: THIN });
-        if (c !== 8) cell.alignment = { horizontal: "center" };
+        // Kürzel (H) und Tätigkeit (I) linksbündig, der Rest zentriert.
+        if (c === 8 || c === 9) cell.alignment = { horizontal: "left", wrapText: c === 9 };
+        else cell.alignment = { horizontal: "center" };
         if (isHolidayRow) {
           fill(cell, TPL.redLight);
-          cell.font = { color: { argb: TPL.redFont }, bold: c === 9 };
+          cell.font = { color: { argb: TPL.redFont }, bold: c === LAST };
         } else if (isWeekendRow) {
           fill(cell, TPL.greyLight);
           cell.font = { color: { argb: TPL.greyFont } };
