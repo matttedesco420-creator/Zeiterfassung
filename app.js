@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v45";
+const APP_VERSION = "v50";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -2434,6 +2434,21 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
     Number(((m.vacationDays || 0) * (weeklyPerMonth[i] / 5)).toFixed(2)));
   const sickIstPerMonth = monthTotals.map((m, i) =>
     Number(((m.sickDays || 0) * (weeklyPerMonth[i] / 5)).toFixed(2)));
+
+  /* An Sonntagen und Feiertagen geleistete Stunden. Sie stecken bereits im Ist
+     der Arbeitszeiten und werden hier nur noch einmal eigens ausgewiesen, damit
+     der Zuschlag abgelesen werden kann. Ein Feiertag, der auf einen Sonntag
+     fällt, zählt nur in der Feiertagszeile, damit nichts doppelt erscheint. */
+  const sundayHolidayPerMonth = Array(12).fill(0);
+  entries.forEach((e) => {
+    if (!e.date.startsWith(`${year}-`)) return;
+    const mi = Number(e.date.slice(5, 7)) - 1;
+    const isSunday =
+      new Date(Number(e.date.slice(0, 4)), mi, Number(e.date.slice(8, 10))).getDay() === 0;
+    // Ein Feiertag am Sonntag zählt nur einmal.
+    if (isSunday || isHoliday(e.date)) sundayHolidayPerMonth[mi] += e.totalMinutes / 60;
+  });
+  const round2 = (arr) => arr.map((v) => Number(v.toFixed(2)));
   // (weeklyPerMonth stammt aus den Verträgen; ohne Vertrag ist der Monat 0.)
 
   const aoa = [];
@@ -2451,6 +2466,9 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   aoa.push([]);
   aoa.push(["", ...MONTHS_AT.map((m) => m.short), "", "\u03a3 Krankenstand /a"]);
   aoa.push(["Ist", ...sickIstPerMonth, "", 0]);
+  aoa.push([]);
+  aoa.push(["", ...MONTHS_AT.map((m) => m.short), "", "\u03a3 Sonn-/Feiertage /a"]);
+  aoa.push(["Ist", ...round2(sundayHolidayPerMonth), "", 0]);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   const O = 14; // column O (A=0 … M=12, N=13 spacer, O=14)
@@ -2486,6 +2504,7 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   cell(5, O, Number((sumIst - sumSoll).toFixed(2)), "O5-O4");
 
   cell(13, O, Number(sickIstPerMonth.reduce((a, b) => a + b, 0).toFixed(2)), "SUM(B14:M14)");
+  cell(16, O, Number(sundayHolidayPerMonth.reduce((a, b) => a + b, 0).toFixed(2)), "SUM(B17:M17)");
   cell(8, O, Number(sumVacSoll.toFixed(2)), "SUM(B9:M9)");
   cell(9, O, Number(sumVacIst.toFixed(2)), "SUM(B10:M10)");
   cell(10, O, Number((sumVacIst - sumVacSoll).toFixed(2)), "O10-O9");
@@ -2521,6 +2540,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     let absenceHoursCredited = 0;  // in Spalte G gutgeschriebene Urlaubs-/Krankstunden
     const holidayRows = [];      // 1-basierte Excel-Zeilen der Feiertage
     const weekendRows = [];      // 1-basierte Excel-Zeilen der Samstage und Sonntage
+    const workedSpecialRows = []; // Wochenend-/Feiertage MIT Eintrag -> gelb
 
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
@@ -2543,43 +2563,48 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       // Feiertage zählen nicht zu den zu arbeitenden Tagen.
       if (!isWeekend && !feiertag) weekdayCount++;
 
-      if (isWeekend) {
-        // Ein Feiertag am Wochenende bleibt grau (er ist ohnehin kein Arbeitstag),
-        // wird aber namentlich ausgewiesen.
-        weekendRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
-        aoa.push([wd, dateStr, "", "", "", "", "", "", "", feiertag || ""]);
-      } else if (feiertag) {
-        holidayRows.push(dataStart + d);   // +1 fuer 1-basierte Zeilen, -1 fuer d-Offset
-        aoa.push([wd, dateStr, "", "", "", "", "", "", "", feiertag]);
-      } else {
-        const ccCodes = entry
-          ? (entry.allocations || [])
-              .map((a) => costCenters.find((c) => c.id === a.costCenterId))
-              .filter(Boolean)
-              .map((c) => c.code)
-              .join(", ")
-          : "";
-        const onVacation = vacationDays.has(iso);
-        const onSick = sickDays.has(iso);
-        if (onVacation) monthVacationDays++;
-        if (onSick) monthSickDays++;
-        // Urlaubs- und Krankenstandstage werden mit den Vertragsstunden
-        // gutgeschrieben, sofern an dem Tag nichts erfasst wurde.
-        const credited = (!entry && (onVacation || onSick))
-          ? Number(dailyHoursForDate(iso).toFixed(2)) : 0;
-        absenceHoursCredited += credited;
-        aoa.push([
-          wd, dateStr,
-          entry ? entry.start || "" : "",
-          entry ? entry.end || "" : "",
-          entry ? entry.pauseStart || "" : "",
-          entry ? entry.pauseEnd || "" : "",
-          entry ? Number((entry.totalMinutes / 60).toFixed(2)) : credited,
-          ccCodes,
-          entry ? entryActivitySummary(entry) : "",
-          onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""),
-        ]);
-      }
+      /* Auch an Wochenenden und Feiertagen kann gearbeitet werden – ein
+         vorhandener Eintrag wird deshalb immer ausgewiesen, damit er in der
+         IST-Summe (Spalte G) landet. Die farbliche Markierung bleibt. */
+      if (isWeekend) weekendRows.push(dataStart + d);
+      else if (feiertag) holidayRows.push(dataStart + d);
+      // Wurde an einem solchen Tag gearbeitet, wird die Zeile gelb hervorgehoben.
+      if ((isWeekend || feiertag) && entry) workedSpecialRows.push(dataStart + d);
+
+      const ccCodes = entry
+        ? (entry.allocations || [])
+            .map((a) => costCenters.find((c) => c.id === a.costCenterId))
+            .filter(Boolean)
+            .map((c) => c.code)
+            .join(", ")
+        : "";
+      // Urlaub und Krankenstand gibt es nur an regulären Arbeitstagen.
+      const onVacation = !isWeekend && !feiertag && vacationDays.has(iso);
+      const onSick = !isWeekend && !feiertag && sickDays.has(iso);
+      if (onVacation) monthVacationDays++;
+      if (onSick) monthSickDays++;
+      // Urlaubs- und Krankenstandstage werden mit den Vertragsstunden
+      // gutgeschrieben, sofern an dem Tag nichts erfasst wurde.
+      const credited = (!entry && (onVacation || onSick))
+        ? Number(dailyHoursForDate(iso).toFixed(2)) : 0;
+      absenceHoursCredited += credited;
+
+      const hinweis = feiertag || (onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""));
+      const stunden = entry
+        ? Number((entry.totalMinutes / 60).toFixed(2))
+        : ((isWeekend || feiertag) ? "" : credited);
+
+      aoa.push([
+        wd, dateStr,
+        entry ? entry.start || "" : "",
+        entry ? entry.end || "" : "",
+        entry ? entry.pauseStart || "" : "",
+        entry ? entry.pauseEnd || "" : "",
+        stunden,
+        ccCodes,
+        entry ? entryActivitySummary(entry) : "",
+        hinweis,
+      ]);
     }
     const dataEnd = dataStart + daysCount - 1;
 
@@ -2615,7 +2640,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     );
 
     blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1,
-      holidayRows, weekendRows });
+      holidayRows, weekendRows, workedSpecialRows });
     monthTotals.push({
       sollAddr: XLSX.utils.encode_cell({ r: blockStart, c: 1 }),
       istAddr: XLSX.utils.encode_cell({ r: blockStart + 1, c: 1 }),
@@ -2665,6 +2690,8 @@ const TPL = {
   orangeLight:"FFFCD5B5",  // Projektspalten Gesamt
   green:      "FFC3D69B",  // Differenz-Summen
   steel:      "FF95B3D7",  // Kostenstellenspalten Gesamt
+  yellowLight:"FFFFEB9C",  // Hintergrund: an Wochenende/Feiertag gearbeitet
+  yellowFont: "FF9C6500",  // Schriftfarbe dazu
   greyLight:  "FFEDEDED",  // Hintergrund Samstag/Sonntag
   greyFont:   "FF808080",  // Schriftfarbe Samstag/Sonntag
   redLight:   "FFFFC7CE",  // Hintergrund gesetzlicher Feiertage
@@ -2713,8 +2740,8 @@ function styleUebersicht(sheet) {
   fill(sheet.getCell("A1"), TPL.blueLight);
   borders(sheet.getCell("A1"), { right: THIN });
 
-  // Monatsleisten (Zeile 2 = Arbeitszeit, 8 = Urlaub, 13 = Krankenstand)
-  [2, 8, 13].forEach((row) => {
+  // Monatsleisten (Zeile 2 = Arbeitszeit, 8 = Urlaub, 13 = Krankenstand, 16 = Sonn-/Feiertage)
+  [2, 8, 13, 16].forEach((row) => {
     for (let c = 1; c <= 13; c++) {
       const cell = sheet.getCell(row, c);
       fill(cell, TPL.orange);
@@ -2730,13 +2757,13 @@ function styleUebersicht(sheet) {
     });
   });
 
-  for (let r = 1; r <= 14; r++) {
+  for (let r = 1; r <= 17; r++) {
     borders(sheet.getCell(r, 1), { right: THIN });          // Trennlinie nach Spalte A
     if (r >= 3) borders(sheet.getCell(r, 15), { left: THIN }); // Trennlinie vor Summenspalte
     for (let c = 1; c <= lastCol; c++) sheet.getCell(r, c).alignment = { horizontal: "center" };
   }
   sheet.getCell(3, 1).alignment = { horizontal: "left" };
-  ["A3", "A4", "A5", "A6", "A9", "A10", "A11", "A14"].forEach((a) => {
+  ["A3", "A4", "A5", "A6", "A9", "A10", "A11", "A14", "A17"].forEach((a) => {
     sheet.getCell(a).alignment = { horizontal: "left" };
     sheet.getCell(a).font = { bold: true, size: 12 };
   });
@@ -2746,9 +2773,10 @@ function styleUebersicht(sheet) {
 
 function styleMonatsblaetter(sheet, blockStarts) {
   const LAST = 10;   // Spalte J: Abwesenheit
-  blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows, weekendRows }) => {
+  blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows, weekendRows, workedSpecialRows }) => {
     const holidays = new Set(holidayRows || []);
     const weekends = new Set(weekendRows || []);
+    const workedSpecial = new Set(workedSpecialRows || []);
     // SOLL/IST-Kopf
     for (let r = start; r <= start + 1; r++) {
       for (let c = 1; c <= LAST; c++) {
@@ -2778,8 +2806,10 @@ function styleMonatsblaetter(sheet, blockStarts) {
         });
       }
     }
-    // Datenzeilen – gesetzliche Feiertage rot, Samstage und Sonntage grau
+    /* Datenzeilen – Feiertag rot, Samstag/Sonntag grau. Wurde an einem solchen
+       Tag gearbeitet, wird das zusätzlich mit Gelb in Spalte A markiert. */
     for (let r = dataStart; r <= dataEnd; r++) {
+      const isWorkedSpecial = workedSpecial.has(r);
       const isHolidayRow = holidays.has(r);
       const isWeekendRow = weekends.has(r);
       for (let c = 1; c <= LAST; c++) {
@@ -2794,6 +2824,11 @@ function styleMonatsblaetter(sheet, blockStarts) {
         } else if (isWeekendRow) {
           fill(cell, TPL.greyLight);
           cell.font = { color: { argb: TPL.greyFont } };
+        }
+        // Gelb nur in Spalte A, überschreibt dort Rot bzw. Grau.
+        if (isWorkedSpecial && c === 1) {
+          fill(cell, TPL.yellowLight);
+          cell.font = { color: { argb: TPL.yellowFont }, bold: true };
         }
       }
     }
