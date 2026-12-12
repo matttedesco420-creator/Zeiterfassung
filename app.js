@@ -430,7 +430,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v50";
+const APP_VERSION = "v52";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -1388,6 +1388,12 @@ function deleteCurrentEntry() {
    ALLOCATION sheet
    ========================================================= */
 function openAllocSheet() {
+  /* Reste des vorigen Eintrags entfernen. renderAllocProjectRows() liest die
+     aktuell getippten Werte aus dem DOM und gibt ihnen Vorrang vor dem Entwurf –
+     stehen dort noch die alten Felder, erbt der neue Eintrag deren Tätigkeiten
+     und Stunden. */
+  document.getElementById("alloc-project-rows").innerHTML = "";
+
   const total = flow.draft.totalMinutes || 0;
   document.getElementById("alloc-sub").textContent = `Gesamtarbeitszeit: ${fmtHoursDecimal(total)} h – teile sie auf.`;
 
@@ -2455,8 +2461,9 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   aoa.push([`Jahresübersicht ${year}`]);
   aoa.push(["", ...MONTHS_AT.map((m) => m.short), "", "Σ Arbeitszeiten /a"]);
   aoa.push(["Stunden pro Woche", ...weeklyPerMonth, "", ""]);
-  aoa.push(["Soll", ...Array(12).fill(0), "", 0]);
-  aoa.push(["Ist", ...Array(12).fill(0), "", 0]);
+  // Diese beiden Zeilen reichen bis Spalte Q: dort steht das Ist inkl. Sonn-/Feiertage.
+  aoa.push(["Soll", ...Array(12).fill(0), "", 0, "", ""]);
+  aoa.push(["Ist", ...Array(12).fill(0), "", 0, "", ""]);
   aoa.push(["Differenz", ...Array(12).fill(""), "", 0]);
   aoa.push([]);
   aoa.push(["", ...MONTHS_AT.map((m) => m.short), "", "Σ Urlaubszeiten /a"]);
@@ -2504,12 +2511,21 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
   cell(5, O, Number((sumIst - sumSoll).toFixed(2)), "O5-O4");
 
   cell(13, O, Number(sickIstPerMonth.reduce((a, b) => a + b, 0).toFixed(2)), "SUM(B14:M14)");
-  cell(16, O, Number(sundayHolidayPerMonth.reduce((a, b) => a + b, 0).toFixed(2)), "SUM(B17:M17)");
+  const sundayHolidayTotal = Number(sundayHolidayPerMonth.reduce((a, b) => a + b, 0).toFixed(2));
+  cell(16, O, sundayHolidayTotal, "SUM(B17:M17)");
+
+  /* Q4/Q5: Jahres-Ist zuzüglich der Sonn- und Feiertagsstunden – der Wert,
+     der sich aus der doppelten Verrechnung ergibt. */
+  const Q = 16; // Spalte Q (O = 14, P = 15 als Abstand, Q = 16)
+  ws[XLSX.utils.encode_cell({ r: 3, c: Q })] =
+    { t: "s", v: "IST Arbeitsstunden inkl. Sonntage" };
+  cell(4, Q, Number((sumIst + sundayHolidayTotal).toFixed(2)), "O5+O17");
   cell(8, O, Number(sumVacSoll.toFixed(2)), "SUM(B9:M9)");
   cell(9, O, Number(sumVacIst.toFixed(2)), "SUM(B10:M10)");
   cell(10, O, Number((sumVacIst - sumVacSoll).toFixed(2)), "O10-O9");
 
-  ws["!cols"] = [{ wch: 18 }, ...Array(12).fill({ wch: 8 }), { wch: 2 }, { wch: 16 }];
+  ws["!cols"] = [{ wch: 18 }, ...Array(12).fill({ wch: 8 }), { wch: 2 }, { wch: 16 },
+    { wch: 2 }, { wch: 30 }];
   return ws;
 }
 
@@ -2769,6 +2785,16 @@ function styleUebersicht(sheet) {
   });
   // Differenz-Jahressummen hervorheben
   ["O6", "O11"].forEach((a) => { fill(sheet.getCell(a), TPL.green); borders(sheet.getCell(a), { left: THIN }); });
+
+  // Ist inkl. Sonn-/Feiertage: Beschriftung über dem grünen Feld
+  const q4 = sheet.getCell("Q4");
+  q4.font = { bold: true, size: 11 };
+  q4.alignment = { horizontal: "center", wrapText: true };
+  const q5 = sheet.getCell("Q5");
+  fill(q5, TPL.green);
+  q5.font = { bold: true, size: 12 };
+  q5.alignment = { horizontal: "center" };
+  borders(q5, { top: THIN, bottom: THIN, left: THIN, right: THIN });
 }
 
 function styleMonatsblaetter(sheet, blockStarts) {
