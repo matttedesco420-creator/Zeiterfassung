@@ -307,6 +307,19 @@ function workdaysInMonth(year, monthIndex) {
   return n;
 }
 
+/* An Sonntagen und gesetzlichen Feiertagen geleistete Stunden eines Monats.
+   Ein Feiertag, der auf einen Sonntag faellt, zaehlt nur einmal. Die Stunden
+   stecken bereits im Ist und werden hier nur eigens ausgewiesen. */
+function sundayHolidayHoursForMonth(year, monthIndex) {
+  const prefix = `${year}-${pad2(monthIndex + 1)}`;
+  return entries.reduce((sum, e) => {
+    if (!e.date.startsWith(prefix)) return sum;
+    const day = new Date(year, monthIndex, Number(e.date.slice(8, 10))).getDay();
+    if (day !== 0 && !isHoliday(e.date)) return sum;
+    return sum + e.totalMinutes / 60;
+  }, 0);
+}
+
 /* Returns every ISO date between start and end (inclusive);
    Wochenenden und gesetzliche Feiertage werden übersprungen, da sie
    weder Urlaub noch Krankenstand verbrauchen. */
@@ -430,7 +443,7 @@ let flow = { mode: null, editingId: null, draft: null }; // shared draft used by
    real credentials; otherwise the app stays purely local, exactly
    as before).
    ========================================================= */
-const APP_VERSION = "v52";
+const APP_VERSION = "v54";
 
 const SB = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url && window.SUPABASE_CONFIG.anonKey)
   ? supabase.createClient(window.SUPABASE_CONFIG.url, window.SUPABASE_CONFIG.anonKey, {
@@ -2113,7 +2126,7 @@ function renderVacationOverview() {
   const taken = vacationDateSet();
   const sickDays = sickDateSet();
 
-  let sumSoll = 0, sumIst = 0, sumVacSoll = 0, sumVacIst = 0, sumSick = 0;
+  let sumSoll = 0, sumIst = 0, sumVacSoll = 0, sumVacIst = 0, sumSick = 0, sumSun = 0;
   const rows = MONTHS_AT.map((m, i) => {
     const daily = dailyHoursForMonth(year, i);
     const prefix = `${year}-${String(i + 1).padStart(2, "0")}`;
@@ -2137,8 +2150,12 @@ function renderVacationOverview() {
     // damit das Ist dem vollen Soll des Monats gegenübersteht.
     const ist = Number((istMin / 60 + vacIst + sickHours).toFixed(2));
 
+    // Sonn- und Feiertagsstunden sind im Ist bereits enthalten; die Spalte zeigt
+    // nur, welcher Anteil das ist – der Zuschlag wird von Hand dazugerechnet.
+    const sunHours = Number(sundayHolidayHoursForMonth(year, i).toFixed(2));
+
     sumSoll += soll; sumIst += ist; sumVacSoll += vacSoll; sumVacIst += vacIst;
-    sumSick += sickHours;
+    sumSick += sickHours; sumSun += sunHours;
 
     const contract = contracts.find((c) => (c.months || []).includes(prefix));
     const diff = ist - soll;
@@ -2154,7 +2171,8 @@ function renderVacationOverview() {
         <span class="vac-num vac-div vac-sep">${soll ? fmtHoursDecimal(soll * 60) : "–"}</span>
         <span class="vac-num ${vacIst > 0 ? "used" : ""}">${vacIst ? fmtHoursDecimal(vacIst * 60) : "–"}</span>
         <span class="vac-num vac-div vac-sep">${vacSoll ? fmtHoursDecimal(vacSoll * 60) : "–"}</span>
-        <span class="vac-num ${sickHours > 0 ? "sick" : ""}">${sickHours ? fmtHoursDecimal(sickHours * 60) : "–"}</span>
+        <span class="vac-num vac-sep ${sickHours > 0 ? "sick" : ""}">${sickHours ? fmtHoursDecimal(sickHours * 60) : "–"}</span>
+        <span class="vac-num ${sunHours > 0 ? "sun" : ""}">${sunHours ? fmtHoursDecimal(sunHours * 60) : "–"}</span>
       </div>`;
   }).join("");
 
@@ -2165,6 +2183,7 @@ function renderVacationOverview() {
         <span class="vac-group-label">Arbeits h</span>
         <span class="vac-group-label">Urlaub h</span>
         <span class="vac-group-label single">Krank h</span>
+        <span class="vac-group-label single">So/Fei h</span>
       </div>
       <div class="vac-row vac-head">
         <span class="vac-month">Monat</span>
@@ -2172,6 +2191,7 @@ function renderVacationOverview() {
         <span class="vac-num vac-div vac-sep">soll</span>
         <span class="vac-num">ist</span>
         <span class="vac-num vac-div vac-sep">soll</span>
+        <span class="vac-num vac-sep">ist</span>
         <span class="vac-num">ist</span>
       </div>
       ${rows}
@@ -2181,12 +2201,15 @@ function renderVacationOverview() {
         <span class="vac-num vac-div vac-sep">${fmtHoursDecimal(sumSoll * 60)}</span>
         <span class="vac-num">${fmtHoursDecimal(sumVacIst * 60)}</span>
         <span class="vac-num vac-div vac-sep">${fmtHoursDecimal(sumVacSoll * 60)}</span>
-        <span class="vac-num">${fmtHoursDecimal(sumSick * 60)}</span>
+        <span class="vac-num vac-sep">${fmtHoursDecimal(sumSick * 60)}</span>
+        <span class="vac-num">${fmtHoursDecimal(sumSun * 60)}</span>
       </div>
     </div>
     <p class="hint" style="margin-top:8px;">
       Soll = Tagesstunden laut Vertrag × Mo–Fr ohne gesetzliche Feiertage.
       Ist = erfasste Arbeitszeit plus Urlaubs- und Krankenstandsstunden.
+      So/Fei zeigt, wie viele dieser Stunden auf Sonntage und Feiertage fallen –
+      einfach gezählt, der Zuschlag kommt von Hand dazu.
       <span class="legend-under">Grün</span> = unter dem Soll,
       <span class="legend-over">rot</span> = darüber.
     </p>`;
@@ -2445,15 +2468,7 @@ function buildUebersichtSheet(year, monatsblaetterName, monthTotals) {
      der Arbeitszeiten und werden hier nur noch einmal eigens ausgewiesen, damit
      der Zuschlag abgelesen werden kann. Ein Feiertag, der auf einen Sonntag
      fällt, zählt nur in der Feiertagszeile, damit nichts doppelt erscheint. */
-  const sundayHolidayPerMonth = Array(12).fill(0);
-  entries.forEach((e) => {
-    if (!e.date.startsWith(`${year}-`)) return;
-    const mi = Number(e.date.slice(5, 7)) - 1;
-    const isSunday =
-      new Date(Number(e.date.slice(0, 4)), mi, Number(e.date.slice(8, 10))).getDay() === 0;
-    // Ein Feiertag am Sonntag zählt nur einmal.
-    if (isSunday || isHoliday(e.date)) sundayHolidayPerMonth[mi] += e.totalMinutes / 60;
-  });
+  const sundayHolidayPerMonth = MONTHS_AT.map((_, i) => sundayHolidayHoursForMonth(year, i));
   const round2 = (arr) => arr.map((v) => Number(v.toFixed(2)));
   // (weeklyPerMonth stammt aus den Verträgen; ohne Vertrag ist der Monat 0.)
 
@@ -2561,9 +2576,9 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
     aoa.push(["SOLL", 0, "", `Arbeitsbericht ${meta.full} ${year}`, "", "", ""]);
     aoa.push(["IST", 0, "", fullName, "", "", ""]);
     aoa.push([]);
-    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden",
+    aoa.push(["Tag", "Datum", "Arbeitszeit", "", "Pause", "", "Stunden", "Tagesstunden",
       "Geschäftsstellen-Kürzel", "Tätigkeit", "Abwesenheit"]);
-    aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", "", ""]);
+    aoa.push(["", "", "Beginn", "Ende", "von", "bis", "", "", "", "", ""]);
     boldCells.push({ r: blockStart, c: 3 }); // "Arbeitsbericht {Monat} {Jahr}" title
 
     const dataStart = blockStart + 5;
@@ -2606,6 +2621,10 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       absenceHoursCredited += credited;
 
       const hinweis = feiertag || (onSick ? "Krankenstand" : (onVacation ? "Urlaub" : ""));
+      /* Tagesstunden laut Vertrag – nur an regulären Werktagen, also Mo–Fr
+         ohne gesetzliche Feiertage. */
+      const tagesstunden = (!isWeekend && !feiertag)
+        ? Number(dailyHoursForMonth(year, monthIndex).toFixed(2)) : "";
       const stunden = entry
         ? Number((entry.totalMinutes / 60).toFixed(2))
         : ((isWeekend || feiertag) ? "" : credited);
@@ -2617,6 +2636,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
         entry ? entry.pauseStart || "" : "",
         entry ? entry.pauseEnd || "" : "",
         stunden,
+        tagesstunden,
         ccCodes,
         entry ? entryActivitySummary(entry) : "",
         hinweis,
@@ -2653,6 +2673,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
       { s: { r: blockStart + 3, c: 7 }, e: { r: blockStart + 4, c: 7 } },
       { s: { r: blockStart + 3, c: 8 }, e: { r: blockStart + 4, c: 8 } },
       { s: { r: blockStart + 3, c: 9 }, e: { r: blockStart + 4, c: 9 } },
+      { s: { r: blockStart + 3, c: 10 }, e: { r: blockStart + 4, c: 10 } },
     );
 
     blockPositions.push({ start: blockStart + 1, dataStart: dataStart + 1, dataEnd: dataEnd + 1,
@@ -2681,7 +2702,7 @@ function buildMonatsblaetterSheet(year, overviewSheetName) {
   ws["!merges"] = merges;
   ws["!cols"] = [
     { wch: 6 }, { wch: 12 }, { wch: 9 }, { wch: 9 }, { wch: 8 }, { wch: 8 },
-    { wch: 13 }, { wch: 16 }, { wch: 34 }, { wch: 14 },
+    { wch: 13 }, { wch: 13 }, { wch: 16 }, { wch: 34 }, { wch: 14 },
   ];
   return { ws, monthTotals, blockPositions };
 }
@@ -2798,7 +2819,7 @@ function styleUebersicht(sheet) {
 }
 
 function styleMonatsblaetter(sheet, blockStarts) {
-  const LAST = 10;   // Spalte J: Abwesenheit
+  const LAST = 11;   // Spalte K: Abwesenheit
   blockStarts.forEach(({ start, dataStart, dataEnd, holidayRows, weekendRows, workedSpecialRows }) => {
     const holidays = new Set(holidayRows || []);
     const weekends = new Set(weekendRows || []);
@@ -2841,8 +2862,8 @@ function styleMonatsblaetter(sheet, blockStarts) {
       for (let c = 1; c <= LAST; c++) {
         const cell = sheet.getCell(r, c);
         borders(cell, { left: THIN, right: THIN, bottom: THIN });
-        // Kürzel (H) und Tätigkeit (I) linksbündig, der Rest zentriert.
-        if (c === 8 || c === 9) cell.alignment = { horizontal: "left", wrapText: c === 9 };
+        // Kürzel (I) und Tätigkeit (J) linksbündig, der Rest zentriert.
+        if (c === 9 || c === 10) cell.alignment = { horizontal: "left", wrapText: c === 10 };
         else cell.alignment = { horizontal: "center" };
         if (isHolidayRow) {
           fill(cell, TPL.redLight);

@@ -503,7 +503,7 @@ a { color: inherit; }
    exakt über ihrem Spaltenpaar, unabhängig von Schriftbreiten. */
 .vac-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(5, 52px);
+  grid-template-columns: minmax(0, 1fr) repeat(6, 52px);
   align-items: center;
   padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 12.5px;
 }
@@ -544,13 +544,14 @@ a { color: inherit; }
 .vac-head .vac-div, .vac-group .vac-div { border-left-color: transparent; }
 .vac-num.used { color: var(--teal); font-weight: 600; }
 .vac-num.sick { color: var(--rust); font-weight: 600; }
+.vac-num.sun { color: var(--brass); font-weight: 600; }
 .vac-num.under { color: var(--teal); }
 .vac-num.over { color: var(--rust); font-weight: 600; }
 .legend-under { color: var(--teal); font-weight: 600; }
 .legend-over { color: var(--rust); font-weight: 600; }
 
 @media (max-width: 380px) {
-  .vac-row { grid-template-columns: minmax(0, 1fr) repeat(5, 44px); padding: 8px 4px; }
+  .vac-row { grid-template-columns: minmax(0, 1fr) repeat(6, 42px); padding: 8px 3px; }
   .vac-num { font-size: 10.5px; }
   .vac-group { font-size: 10.5px; }
 }
